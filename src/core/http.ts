@@ -32,7 +32,8 @@ function mergeAbortSignals(
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();
-  external?.addEventListener("abort", onAbort, { once: true });
+  if (external?.aborted) onAbort();
+  else external?.addEventListener("abort", onAbort, { once: true });
   return {
     signal: controller.signal,
     cleanup: () => {
@@ -108,6 +109,7 @@ async function requestRaw(
     options.timeoutMs ?? 8_000,
   );
   try {
+    if (signal.aborted) throw abortError();
     const request = window.Spicetify?.CosmosAsync
       ? cosmosRequest(url, options)
       : fetchFallback(url, options, signal);
@@ -202,6 +204,7 @@ export async function requestHtml(
     options.timeoutMs ?? 15_000,
   );
   try {
+    if (signal.aborted) throw abortError();
     let proxyTemplate = "https://cors-proxy.spicetify.app/{url}";
     try {
       proxyTemplate =

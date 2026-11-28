@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RosettaCache } from "../src/core/cache";
 import { RosettaController } from "../src/app/controller";
 import { NativeLyricsRenderer } from "../src/dom/nativeLyrics";
 import { NowPlayingPanelRenderer } from "../src/dom/nowPlayingPanel";
@@ -95,6 +96,30 @@ afterEach(() => {
 });
 
 describe("Rosetta controller", () => {
+  it("saves imported lyrics without publishing them after Spotify switches tracks", async () => {
+    installPlayerMock();
+    const controller = new RosettaController([
+      { ...provider("spotify"), providesTranslations: false },
+    ]);
+    let finishSave!: () => void;
+    const save = vi.spyOn(RosettaCache.prototype, "putOverride")
+      .mockImplementation(() => new Promise((resolve) => { finishSave = resolve; }));
+
+    const imported = controller.importLocalTranslation(
+      JSON.stringify([{ original: "First song", translation: "Old translation" }]),
+      "fixture.json",
+    );
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    window.Spicetify!.Player!.data!.item!.uri = "spotify:track:nextTrack";
+    await controller.refreshCurrent();
+    finishSave();
+    await imported;
+
+    expect(save.mock.calls[0]?.[0].trackId).toBe(track.id);
+    expect(controller.getSnapshot().track?.id).toBe("nextTrack");
+    expect(controller.getSnapshot().result).toBeUndefined();
+  });
+
   it("searches enabled translation providers and publishes the best result", async () => {
     installPlayerMock();
     document.body.innerHTML = `
@@ -192,6 +217,49 @@ describe("Rosetta controller", () => {
     controller.dispose();
     await Promise.resolve();
   });
+
+  it("does not let a duplicate-original result outrank a real translation", async () => {
+    installPlayerMock();
+    document.body.innerHTML = `
+      <div data-testid="lyrics-npv-section"><div>Controller lyric line</div></div>
+    `;
+    const duplicateOriginal = provider("lyricstranslate");
+    vi.mocked(duplicateOriginal.fetch).mockResolvedValue({
+      providerId: "lyricstranslate",
+      candidate: candidate("lyricstranslate"),
+      matchScore: 1,
+      translationCoverage: 1,
+      fidelity: "line",
+      lines: [
+        {
+          startMs: 1_000,
+          original: "Controller lyric line",
+          translation: "Controller lyric line",
+        },
+      ],
+      fetchedAt: Date.now(),
+    });
+    const translated = provider("netease");
+    const controller = new RosettaController(
+      [
+        duplicateOriginal,
+        translated,
+        {
+          ...provider("spotify"),
+          providesTranslations: false,
+        },
+      ],
+      new NativeLyricsRenderer(document),
+    );
+    controller.start();
+    await vi.waitFor(() => {
+      expect(controller.getSnapshot().status).toBe("line");
+    });
+    expect(controller.getSnapshot().result?.providerId).toBe("netease");
+    controller.dispose();
+    await Promise.resolve();
+  });
+
 
   it("keeps foreign originals and existing translations together when Spotify has no lyrics", async () => {
     installPlayerMock();

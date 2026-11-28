@@ -66,6 +66,91 @@ describe("native Spotify lyrics injection", () => {
     renderer.dispose();
   });
 
+  it("injects below the whole line in the current fullscreen lyrics container", async () => {
+    document.body.innerHTML = `
+      <div style="--lyrics-color-active: rgb(255, 255, 255); --lyrics-color-inactive: rgb(170, 170, 170);">
+        <div class="native-line">
+          <div class="native-original">I can see the light</div>
+        </div>
+        <div class="native-line">
+          <div class="native-original">Another line</div>
+        </div>
+      </div>
+    `;
+    const renderer = new NativeLyricsRenderer(document);
+    renderer.start();
+    renderer.setState({
+      enabled: true,
+      settings: DEFAULT_SETTINGS,
+      result: makeResult(),
+      statusText: "部分翻译 50% · 网易云音乐",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const line = document.querySelector(".native-line");
+    const translation =
+      line?.querySelector<HTMLElement>(".rosetta-translation-line");
+    expect(translation?.textContent).toBe("我能看见光");
+    expect(translation?.parentElement).toBe(line);
+    expect(translation?.previousElementSibling?.className).toBe(
+      "native-original",
+    );
+    renderer.dispose();
+  });
+
+  it("removes lyrics when Now Playing switches to the activity feed", async () => {
+    document.body.innerHTML = `
+      <aside id="Desktop_PanelContainer_Id" aria-label="当前播放视图">
+        <div data-testid="lyrics-npv-section">
+          <div>I can see the light</div>
+        </div>
+      </aside>
+    `;
+    const renderer = new NativeLyricsRenderer(document);
+    renderer.start();
+    renderer.setState({
+      enabled: true,
+      settings: DEFAULT_SETTINGS,
+      result: makeResult(),
+      statusText: "部分翻译 50% · 网易云音乐",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.querySelectorAll(".rosetta-translation-line")).toHaveLength(
+      1,
+    );
+
+    const panel = document.querySelector<HTMLElement>(
+      "#Desktop_PanelContainer_Id",
+    );
+    panel?.setAttribute("aria-label", "收听动态");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(document.querySelectorAll(".rosetta-translation-line")).toHaveLength(
+      0,
+    );
+    expect(document.querySelectorAll(".rosetta-status-badge")).toHaveLength(0);
+    renderer.dispose();
+  });
+
+  it("does not display duplicate original lines as translations", async () => {
+    document.body.innerHTML = `
+      <div data-testid="lyrics-npv-section">
+        <div>I can see the light</div><div>Another line</div>
+      </div>
+    `;
+    const renderer = new NativeLyricsRenderer(document);
+    const result = makeResult();
+    result.lines[1] = { startMs: 2_000, original: "Another line", translation: "Another line" };
+    renderer.start();
+    renderer.setState({ enabled: true, settings: DEFAULT_SETTINGS, result });
+    await Promise.resolve();
+    expect(document.querySelectorAll(".rosetta-translation-line")).toHaveLength(1);
+    renderer.dispose();
+  });
+
   it("never injects translation into matching track-title text outside lyrics surfaces", async () => {
     document.body.innerHTML = `
       <aside>

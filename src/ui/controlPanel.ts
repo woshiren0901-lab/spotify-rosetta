@@ -341,7 +341,7 @@ export class ControlPanel {
     body.appendChild(
       this.switchRow(
         "桌面悬浮歌词",
-        "打开原生透明置顶窗口，可跨应用显示上一句、当前句和后两句；没有时间轴时按播放进度自动滚动，当前句红色。",
+        "切到其他应用时显示上一句、当前句和后一句；Alt+拖动移动，Ctrl+滚轮等比例缩放，右键更多布局选项。",
         settings.desktopLyricsEnabled,
         (checked) =>
           void this.controller.updateSettings({

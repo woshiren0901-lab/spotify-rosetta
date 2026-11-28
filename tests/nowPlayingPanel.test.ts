@@ -41,13 +41,17 @@ afterEach(() => {
 });
 
 describe("Now Playing fallback panel", () => {
-  it("adds bilingual lyrics when Spotify has no native lyrics section", async () => {
+  it("adds bilingual lyrics when only a lyrics control is present", async () => {
     document.body.innerHTML = `
       <aside data-testid="NPV_Panel_OpenDiv" class="main-nowPlayingView-panel">
         <div class="main-nowPlayingView-contextItemInfo">Track info</div>
         <div class="main-nowPlayingView-section">Artist info</div>
       </aside>
     `;
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<button data-testid="lyrics-toggle">Show song lyrics</button>',
+    );
     const renderer = new NowPlayingPanelRenderer(document);
     renderer.start();
     renderer.setState({
@@ -96,6 +100,35 @@ describe("Now Playing fallback panel", () => {
     renderer.dispose();
   });
 
+  it("does not create a fallback beside visible fullscreen lyrics", async () => {
+    document.body.innerHTML = `
+      <aside id="Desktop_PanelContainer_Id" aria-label="当前播放视图">
+        <div data-npv-root="true">
+          <div class="track-context">
+            <a href="/album/example">Example Song</a>
+            <a href="/artist/example">Example Artist</a>
+          </div>
+        </div>
+      </aside>
+      <div style="--lyrics-color-active: rgb(255, 255, 255);">
+        <div class="native-line">Actual fullscreen lyric</div>
+      </div>
+    `;
+    const renderer = new NowPlayingPanelRenderer(document);
+    renderer.start();
+    renderer.setState({
+      enabled: true,
+      settings: DEFAULT_SETTINGS,
+      result: makeResult(),
+      statusText: "逐行翻译",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(document.querySelector(".rosetta-now-playing-panel")).toBeNull();
+    renderer.dispose();
+  });
+
   it("replaces an empty native lyrics surface and highlights the active line", async () => {
     document.body.innerHTML = `
       <aside class="main-nowPlayingView-panel">
@@ -129,6 +162,29 @@ describe("Now Playing fallback panel", () => {
         .querySelector('[data-testid="lyrics-npv-section"]')
         ?.hasAttribute("data-rosetta-empty-native"),
     ).toBe(false);
+  });
+
+  it("highlights the current row again when the lyrics panel is rebuilt", async () => {
+    document.body.innerHTML = '<aside class="main-nowPlayingView-panel"></aside>';
+    const renderer = new NowPlayingPanelRenderer(document);
+    renderer.start();
+    const state = {
+      enabled: true,
+      settings: DEFAULT_SETTINGS,
+      result: makeResult(),
+    };
+    renderer.setState(state);
+    await Promise.resolve();
+    renderer.setProgress(2_500);
+    const active = document.querySelector(".rosetta-now-playing-line.is-active");
+    expect(active?.textContent).toContain("Second lyric");
+
+    renderer.setState({ ...state, statusText: "逐行翻译" });
+    await Promise.resolve();
+    const rebuilt = document.querySelector(".rosetta-now-playing-line.is-active");
+    expect(rebuilt).not.toBe(active);
+    expect(rebuilt?.textContent).toContain("Second lyric");
+    renderer.dispose();
   });
 
   it("places lyrics after title/artist and before the artist biography", async () => {

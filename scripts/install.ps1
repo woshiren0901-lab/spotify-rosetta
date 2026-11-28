@@ -133,14 +133,21 @@ if ($spotifyProcess) {
   throw "请先完全退出 Spotify，然后重新运行安装脚本。"
 }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  throw "未找到 Node.js。请安装 Node.js 18 或更高版本。"
-}
-if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-  throw "未找到 npm。"
-}
-
 if (-not $SkipBuild) {
+  if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    throw "未找到 Node.js。请安装 Node.js 24 或更新的 LTS 版本。"
+  }
+  $nodeVersion = [version]((& node --version).Trim().TrimStart("v"))
+  if ($nodeVersion -lt [version]"20.19.0" -or
+      $nodeVersion.Major -eq 21 -or
+      ($nodeVersion.Major -eq 22 -and $nodeVersion -lt [version]"22.12.0") -or
+      $nodeVersion.Major -eq 23) {
+    throw "当前 Node.js 版本 $nodeVersion 不符合构建依赖要求。请安装 Node.js 24 或更新的 LTS 版本。"
+  }
+  if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+    throw "未找到 npm。"
+  }
+
   $npmArguments = @("install", "--fetch-timeout=30000", "--fetch-retries=1")
   if ($UseNpmMirror) {
     $npmArguments += @("--registry=https://registry.npmmirror.com")

@@ -13,6 +13,8 @@
   card background, use an always-on-top non-activating window, mirror playback,
   and use display estimation only for untimed lyrics. Keep its HTTP bridge on
   loopback with Spotify Origin and per-process token validation.
+- Verify three-line output, proportional scaling, free positioning, the
+  right-click layout menu, and layout persistence across helper restarts.
 - Register the helper for the current user's login because the Spotify renderer
   cannot launch an executable directly. It stays hidden and loopback-only until
   the desktop lyrics setting is enabled.
@@ -59,7 +61,8 @@ Cover behavior, not wording snapshots:
 - no duplicate insertion during React re-render;
 - Now Playing fallback only when native lyrics are absent/empty;
 - cleanup on disable and song change;
-- desktop lyrics lifecycle, row range, active-line styling, and click-to-seek;
+- desktop lyrics lifecycle, three-line range, active-line styling,
+  click-to-seek, scaling, and constraint handling;
 - provider identity and lyric-sequence rejection;
 - cache behavior and language-version conflicts.
 

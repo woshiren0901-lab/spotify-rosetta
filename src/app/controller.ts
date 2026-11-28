@@ -527,7 +527,7 @@ export class RosettaController {
     const cached = skipCache ? undefined : await this.cache.getTrack(track.id);
     if (generation !== this.generation) return;
     if (
-      cached?.schemaVersion === 6 &&
+      cached?.schemaVersion === 7 &&
       cached.result
     ) {
       this.loading = false;
@@ -779,7 +779,7 @@ export class RosettaController {
       trackId: track.id,
       result: selected,
       candidates: dedupeCandidates(allCandidates),
-      schemaVersion: 6,
+      schemaVersion: 7,
       updatedAt: Date.now(),
       lastAccess: Date.now(),
     });
@@ -907,12 +907,17 @@ export class RosettaController {
     this.emit();
   }
 
+  private isCurrentTrackOperation(trackId: string, generation: number): boolean {
+    return generation === this.generation && this.readCurrentTrack()?.id === trackId;
+  }
+
   async importLocalTranslation(
     text: string,
     sourceName: string,
   ): Promise<ProviderResult> {
     const track = this.currentTrack ?? this.readCurrentTrack();
     if (!track) throw new Error("当前没有正在播放的 Spotify 歌曲。");
+    const generation = this.generation;
     const signal = this.abortController?.signal ?? new AbortController().signal;
     const nativeLines =
       this.currentNativeLines ??
@@ -922,7 +927,6 @@ export class RosettaController {
       sourceName: sourceName.trim() || "本地文件",
       nativeLines,
     });
-    this.currentNativeLines = nativeLines;
     await this.cache.putLocal({
       trackId: track.id,
       result,
@@ -937,6 +941,8 @@ export class RosettaController {
       result,
       updatedAt: Date.now(),
     });
+    if (!this.isCurrentTrackOperation(track.id, generation)) return result;
+    this.currentNativeLines = nativeLines;
     this.loading = false;
     this.publishResult(result, [
       {
@@ -951,6 +957,7 @@ export class RosettaController {
   async importWebTranslation(sourceUrl: string): Promise<ProviderResult> {
     const track = this.currentTrack ?? this.readCurrentTrack();
     if (!track) throw new Error("当前没有正在播放的 Spotify 歌曲。");
+    const generation = this.generation;
     const signal = new AbortController().signal;
     const nativeLines =
       this.currentNativeLines ??
@@ -967,7 +974,6 @@ export class RosettaController {
     ) {
       throw new Error("网页原文与 Spotify 歌词序列不匹配。");
     }
-    this.currentNativeLines = nativeLines;
     const sourceName = result.candidate.sourceLabel ?? sourceUrl;
     await this.cache.putLocal({
       trackId: track.id,
@@ -983,6 +989,8 @@ export class RosettaController {
       result,
       updatedAt: Date.now(),
     });
+    if (!this.isCurrentTrackOperation(track.id, generation)) return result;
+    this.currentNativeLines = nativeLines;
     this.loading = false;
     this.publishResult(result, [
       {
@@ -1111,6 +1119,7 @@ export class RosettaController {
       result,
       updatedAt: Date.now(),
     });
+    if (!this.isCurrentTrackOperation(track.id, generation)) return;
     this.loading = false;
     this.publishResult(result, this.diagnostics);
   }

@@ -27,6 +27,8 @@ projects.
   listen only on loopback, validate the Spotify page Origin plus a per-process
   token, and never receive data over the network. Untimed lyrics may advance by
   estimated progress but must never become seekable.
+- Keep the native surface to the previous, current, and next lyric line. Support
+  proportional scaling and free positioning with locally persisted layout.
 - Treat recordings, language versions, covers, live versions, and remixes as
   distinct identities. A correct title alone is not a match.
 - Keep `readme.txt`'s final section titled `现有平台与开源项目`; no content may

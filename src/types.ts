@@ -143,7 +143,7 @@ export interface CachedTrackRecord {
   result?: ProviderResult;
   candidates: ProviderCandidate[];
   manualProviderId?: ProviderId;
-  schemaVersion: 6;
+  schemaVersion: 7;
   updatedAt: number;
   lastAccess: number;
 }

@@ -204,11 +204,27 @@ export function versionCompatibility(
 
 export function translationCoverage(lines: LyricsLine[]): number {
   if (!lines.length) return 0;
-  const translated = lines.filter(
-    (line) => Boolean(line.translation?.trim()) ||
-      Boolean(line.translationSegments?.length),
-  ).length;
+  const translated = lines.filter(hasDistinctTranslation).length;
   return translated / lines.length;
+}
+
+export function lyricTranslationText(line: LyricsLine): string {
+  return (
+    line.translation?.trim() ||
+    line.translationSegments?.map((segment) => segment.text).join("").trim() ||
+    ""
+  );
+}
+
+export function distinctTranslationText(line: LyricsLine): string {
+  const translation = lyricTranslationText(line);
+  return normalizeLyricText(translation) !== normalizeLyricText(line.original)
+    ? translation
+    : "";
+}
+
+export function hasDistinctTranslation(line: LyricsLine): boolean {
+  return Boolean(distinctTranslationText(line));
 }
 
 export function determineFidelity(
@@ -217,17 +233,14 @@ export function determineFidelity(
 ): SyncFidelity {
   if (
     lines.some(
-      (line) => line.translationSegments && line.translationSegments.length > 0,
+      (line) =>
+        Boolean(line.translationSegments?.length) &&
+        hasDistinctTranslation(line),
     )
   ) {
     return "word";
   }
-  if (
-    lines.some(
-      (line) => Boolean(line.translation?.trim()) ||
-        Boolean(line.translationSegments?.length),
-    )
-  ) {
+  if (lines.some(hasDistinctTranslation)) {
     return "line";
   }
   if (unsyncedTranslation?.trim()) return "unsynced";
@@ -235,9 +248,12 @@ export function determineFidelity(
 }
 
 export function hasExistingTranslation(result: ProviderResult): boolean {
+  if (result.lines.some(hasDistinctTranslation)) return true;
+  const unsynced = result.unsyncedTranslation?.trim();
+  if (!unsynced) return false;
   return (
-    result.fidelity !== "original-only" ||
-    Boolean(result.unsyncedTranslation?.trim())
+    normalizeLyricText(unsynced) !==
+    normalizeLyricText(result.lines.map((line) => line.original).join(""))
   );
 }
 

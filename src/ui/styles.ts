@@ -57,6 +57,9 @@ export const ROSETTA_CSS = `
   background: transparent !important;
   overflow: hidden !important;
 }
+.rosetta-now-playing-panel:has(> .rosetta-now-playing-lyrics) {
+  height: 58vh !important;
+}
 .rosetta-now-playing-header {
   display: flex;
   align-items: baseline;
@@ -87,6 +90,12 @@ export const ROSETTA_CSS = `
   overflow: auto;
   scrollbar-width: thin;
   mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+}
+.rosetta-now-playing-lyrics::before,
+.rosetta-now-playing-lyrics::after {
+  content: "";
+  display: block;
+  height: 50%;
 }
 .rosetta-now-playing-line {
   padding: 9px 2px;

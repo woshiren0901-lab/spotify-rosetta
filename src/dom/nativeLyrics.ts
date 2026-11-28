@@ -6,7 +6,12 @@ import type {
 } from "../types";
 import { alignLyricSequences } from "../core/alignment";
 import { canSeekLyricLine } from "../core/lyricsTimeline";
-import { normalizeLyricText } from "../core/normalize";
+import {
+  distinctTranslationText,
+  hasDistinctTranslation,
+  lyricTranslationText,
+  normalizeLyricText,
+} from "../core/normalize";
 
 const TRANSLATION_ATTRIBUTE = "data-rosetta-translation";
 const SURFACE_ATTRIBUTE = "data-rosetta-surface";
@@ -15,6 +20,7 @@ const CONTROL_ATTRIBUTE = "data-rosetta-control-ui";
 const SURFACE_SELECTORS = [
   '[data-testid="lyrics-npv-section"]',
   '[data-testid="fullscreen-lyric"]',
+  '[style*="--lyrics-color-active"]',
   '[data-testid*="lyrics" i]',
   '[data-testid*="lyric" i]',
   '[aria-label*="lyrics" i]',
@@ -22,6 +28,8 @@ const SURFACE_SELECTORS = [
   '[class*="Lyrics" i]',
   '[class*="lyrics" i]',
 ] as const;
+
+const INACTIVE_PANEL_LABEL = /收听动态|friend(?:s)? activity/i;
 
 const EXCLUDED_SELECTORS = [
   '[data-testid="now-playing-bar"]',
@@ -63,14 +71,17 @@ interface TranslationLookup {
 }
 
 function isVisible(element: Element): boolean {
+  if (element.closest('[aria-hidden="true"], [inert]')) return false;
   if (element.hasAttribute("hidden")) return false;
   const htmlElement = element as HTMLElement;
   const style = window.getComputedStyle?.(htmlElement);
+  const opacity = style?.opacity;
   if (
     htmlElement.style.display === "none" ||
     style?.display === "none" ||
     htmlElement.style.visibility === "hidden" ||
-    style?.visibility === "hidden"
+    style?.visibility === "hidden" ||
+    (Boolean(opacity) && Number(opacity) === 0)
   ) {
     return false;
   }
@@ -81,7 +92,19 @@ function isVisible(element: Element): boolean {
   return navigator.userAgent.includes("jsdom") && element.isConnected;
 }
 
+function isInactivePanel(element: Element): boolean {
+  const panel = element.closest(
+    '#Desktop_PanelContainer_Id, [data-testid="NPV_Panel_OpenDiv"], aside[aria-label], [role="dialog"][aria-label]',
+  );
+  if (!panel) return false;
+  const label = panel.getAttribute("aria-label") ?? "";
+  if (INACTIVE_PANEL_LABEL.test(label)) return true;
+  const heading = panel.querySelector("h1, h2, h3, [role='heading']");
+  return INACTIVE_PANEL_LABEL.test(heading?.textContent ?? "");
+}
+
 function isExcluded(element: Element): boolean {
+  if (isInactivePanel(element)) return true;
   return EXCLUDED_SELECTORS.some((selector) => {
     try {
       return Boolean(element.closest(selector));
@@ -97,36 +120,33 @@ function elementForText(
   boundary: HTMLElement,
 ): HTMLElement | undefined {
   let candidate: Element | null = node.parentElement;
-  let fallback: HTMLElement | undefined;
+  let lineElement: HTMLElement | undefined;
   for (
     let depth = 0;
-    candidate && depth < 6 && boundary.contains(candidate);
+    candidate &&
+    candidate !== boundary &&
+    depth < 7 &&
+    boundary.contains(candidate);
     depth += 1
   ) {
-    if (candidate instanceof HTMLElement && !isExcluded(candidate)) {
+    if (
+      candidate instanceof HTMLElement &&
+      isVisible(candidate) &&
+      !isExcluded(candidate)
+    ) {
       const normalized = normalizeLyricText(candidate.textContent ?? "");
       if (normalized === key) {
-        fallback = candidate;
-        if (candidate.childElementCount === 0) return candidate;
-      } else if (fallback) {
+        // Keep climbing through wrappers whose complete text is this lyric
+        // line. This lets the translation sit below the whole native line
+        // instead of inside a text span that Spotify may clip or re-render.
+        lineElement = candidate;
+      } else if (lineElement) {
         break;
       }
     }
     candidate = candidate.parentElement;
   }
-  return fallback;
-}
-
-function hasTranslation(line: LyricsLine): boolean {
-  return Boolean(line.translation?.trim()) || Boolean(line.translationSegments?.length);
-}
-
-function translationText(line: LyricsLine): string {
-  return (
-    line.translation?.trim() ||
-    line.translationSegments?.map((segment) => segment.text).join("") ||
-    ""
-  );
+  return lineElement;
 }
 
 function seekTo(startMs: number): void {
@@ -134,8 +154,9 @@ function seekTo(startMs: number): void {
 }
 
 function combineTranslationLines(lines: LyricsLine[]): LyricsLine | undefined {
-  const translated = lines.filter(hasTranslation);
-  if (!translated.length) return undefined;
+  if (!lines.some(hasDistinctTranslation)) return undefined;
+  // A merged bilingual line may include a refrain shared by both languages.
+  const translated = lines.filter(lyricTranslationText);
 
   const allSegmented = translated.every(
     (line) => line.translationSegments?.length,
@@ -144,7 +165,7 @@ function combineTranslationLines(lines: LyricsLine[]): LyricsLine | undefined {
     startMs: lines[0]?.startMs ?? 0,
     endMs: lines.at(-1)?.endMs ?? lines.at(-1)?.startMs,
     original: lines.map((line) => line.original).join(" "),
-    translation: translated.map(translationText).filter(Boolean).join(" "),
+    translation: translated.map(lyricTranslationText).join(" "),
     translationSegments: allSegmented
       ? translated.flatMap((line) => line.translationSegments ?? [])
       : undefined,
@@ -166,13 +187,14 @@ function buildTranslationLookup(
   const hasFullCoverage = result.translationCoverage >= 0.999;
   if (nativeLines?.length && (settings.showPartial || hasFullCoverage)) {
     for (const line of alignLyricSequences(nativeLines, result.lines)) {
+      if (!hasDistinctTranslation(line)) continue;
       const key = normalizeLyricText(line.original);
       if (key && !lookup.exact.has(key)) lookup.exact.set(key, line);
     }
   }
 
   for (const line of result.lines) {
-    if (!hasTranslation(line)) continue;
+    if (!hasDistinctTranslation(line)) continue;
     if (!settings.showPartial && !hasFullCoverage) continue;
     const key = normalizeLyricText(line.original);
     if (!key) continue;
@@ -328,6 +350,7 @@ export class NativeLyricsRenderer {
     },
   };
   private refreshQueued = false;
+  private disposed = false;
   private mutating = false;
   private segmentNodes: SegmentNode[] = [];
   private progressMs = 0;
@@ -341,16 +364,19 @@ export class NativeLyricsRenderer {
 
   start(): void {
     if (this.observer) return;
+    this.disposed = false;
     this.observer = new MutationObserver(() => this.queueRefresh());
     this.observer.observe(this.root.body, {
       childList: true,
       subtree: true,
       characterData: true,
+      attributeFilter: ["aria-hidden", "aria-label", "hidden", "inert"],
     });
     this.refresh();
   }
 
   dispose(): void {
+    this.disposed = true;
     this.observer?.disconnect();
     this.observer = undefined;
     this.clearInjected();
@@ -376,7 +402,7 @@ export class NativeLyricsRenderer {
   }
 
   refresh(): void {
-    if (!this.state.enabled || this.mutating) return;
+    if (this.disposed || !this.state.enabled || this.mutating) return;
     this.mutating = true;
     this.observer?.disconnect();
     try {
@@ -418,13 +444,14 @@ export class NativeLyricsRenderer {
         childList: true,
         subtree: true,
         characterData: true,
+        attributeFilter: ["aria-hidden", "aria-label", "hidden", "inert"],
       });
       this.mutating = false;
     }
   }
 
   private queueRefresh(): void {
-    if (this.refreshQueued || this.mutating) return;
+    if (this.disposed || this.refreshQueued || this.mutating) return;
     this.refreshQueued = true;
     queueMicrotask(() => {
       this.refreshQueued = false;
@@ -433,7 +460,7 @@ export class NativeLyricsRenderer {
   }
 
   private injectLine(element: HTMLElement, line: LyricsLine): void {
-    const translation = translationText(line);
+    const translation = distinctTranslationText(line);
     if (!translation) return;
 
     const wrapper = document.createElement("span");
@@ -541,7 +568,7 @@ export class NativeLyricsRenderer {
     const shouldShow =
       this.state.settings.showUnsynced &&
       result?.unsyncedTranslation?.trim() &&
-      !result.lines.some((line) => line.translation?.trim());
+      !result.lines.some(hasDistinctTranslation);
     if (!shouldShow || !result) {
       existing?.remove();
       return;
@@ -611,7 +638,7 @@ export class NativeLyricsRenderer {
         row.setAttribute("role", "button");
         row.setAttribute(
           "aria-label",
-          `跳到歌词：${line.original || translationText(line)}`,
+          `跳到歌词：${line.original || distinctTranslationText(line)}`,
         );
         row.addEventListener("click", () => seekTo(line.startMs));
         row.addEventListener("keydown", (event) => {
@@ -626,8 +653,7 @@ export class NativeLyricsRenderer {
       original.textContent = line.original;
       row.appendChild(original);
       const translation =
-        line.translation?.trim() ||
-        line.translationSegments?.map((segment) => segment.text).join("") ||
+        distinctTranslationText(line) ||
         "";
       if (translation) {
         const translated = document.createElement("div");

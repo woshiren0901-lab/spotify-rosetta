@@ -9,6 +9,7 @@ import {
   estimatedLyricLineIndexForLines,
   hasReliableLyricsTimeline,
 } from "../core/lyricsTimeline";
+import { distinctTranslationText } from "../core/normalize";
 import { injectStyles } from "../ui/styles";
 
 const PANEL_ATTRIBUTE = "data-rosetta-now-playing";
@@ -25,9 +26,15 @@ const PANEL_SELECTORS = [
   ".main-nowPlayingView-nowPlayingGrid",
 ] as const;
 
+const FULLSCREEN_LYRICS_SELECTORS = [
+  '[data-testid="fullscreen-lyric"]',
+  '[style*="--lyrics-color-active"]',
+] as const;
+
 const NATIVE_LYRICS_SELECTORS = [
   '[data-testid="lyrics-npv-section"]',
   '[data-testid*="lyrics" i]',
+  ...FULLSCREEN_LYRICS_SELECTORS,
 ] as const;
 
 export interface NowPlayingRendererState {
@@ -40,14 +47,17 @@ export interface NowPlayingRendererState {
 }
 
 function isVisible(element: Element): boolean {
+  if (element.closest('[aria-hidden="true"], [inert]')) return false;
   if (element.hasAttribute("hidden")) return false;
   const htmlElement = element as HTMLElement;
   const style = window.getComputedStyle?.(htmlElement);
+  const opacity = style?.opacity;
   if (
     htmlElement.style.display === "none" ||
     style?.display === "none" ||
     htmlElement.style.visibility === "hidden" ||
-    style?.visibility === "hidden"
+    style?.visibility === "hidden" ||
+    (Boolean(opacity) && Number(opacity) === 0)
   ) {
     return false;
   }
@@ -96,14 +106,6 @@ function verticalPlacement(
     };
   }
   return undefined;
-}
-
-function textOfLine(line: LyricsLine): string {
-  return (
-    line.translation?.trim() ||
-    line.translationSegments?.map((segment) => segment.text).join("") ||
-    ""
-  );
 }
 
 function seekTo(startMs: number): void {
@@ -164,6 +166,7 @@ export class NowPlayingPanelRenderer {
     this.observer = new MutationObserver(() => this.queueRefresh());
     this.observer.observe(this.root.body, {
       childList: true,
+      attributeFilter: ["aria-hidden", "aria-label", "hidden", "inert"],
       subtree: true,
     });
     this.refresh();
@@ -210,6 +213,12 @@ export class NowPlayingPanelRenderer {
         return;
       }
 
+      if (this.hasFullscreenLyrics()) {
+        this.removePanel();
+        this.releaseEmptyNativeSurface();
+        return;
+      }
+
       const nativeSurface = this.findNativeLyricsSurface(panel);
       const nativeHasLyrics =
         nativeSurface !== undefined && !this.looksLikeEmptyLyrics(nativeSurface);
@@ -231,6 +240,7 @@ export class NowPlayingPanelRenderer {
       );
       if (container?.dataset.signature !== signature) {
         const next = this.renderPanel();
+        this.activeLine = -1;
         if (container) {
           container.replaceWith(next);
         }
@@ -242,6 +252,7 @@ export class NowPlayingPanelRenderer {
     } finally {
       this.observer?.observe(this.root.body, {
         childList: true,
+        attributeFilter: ["aria-hidden", "aria-label", "hidden", "inert"],
         subtree: true,
       });
       this.mutating = false;
@@ -274,7 +285,7 @@ export class NowPlayingPanelRenderer {
     for (const selector of NATIVE_LYRICS_SELECTORS) {
       for (const element of panel.querySelectorAll<HTMLElement>(selector)) {
         if (
-          element.closest(`[${PANEL_ATTRIBUTE}]`) ||
+          element.closest(`[${CONTROL_ATTRIBUTE}], button, [role="button"]`) ||
           (!isVisible(element) &&
             !element.hasAttribute(EMPTY_NATIVE_ATTRIBUTE))
         ) {
@@ -286,6 +297,22 @@ export class NowPlayingPanelRenderer {
     return [...candidates].sort(
       (left, right) => right.textContent.length - left.textContent.length,
     )[0];
+  }
+
+  private hasFullscreenLyrics(): boolean {
+    for (const selector of FULLSCREEN_LYRICS_SELECTORS) {
+      for (const element of this.root.querySelectorAll<HTMLElement>(selector)) {
+        if (
+          element.closest(`[${CONTROL_ATTRIBUTE}], button, [role="button"]`) ||
+          !isVisible(element) ||
+          this.looksLikeEmptyLyrics(element)
+        ) {
+          continue;
+        }
+        return true;
+      }
+    }
+    return false;
   }
 
   private looksLikeEmptyLyrics(element: HTMLElement): boolean {
@@ -409,7 +436,7 @@ export class NowPlayingPanelRenderer {
       lyrics.className = "rosetta-now-playing-lyrics";
       result.lines.forEach((line, index) => {
         const original = line.original.trim();
-        const translation = textOfLine(line);
+        const translation = distinctTranslationText(line);
         if (!original && !translation) return;
         const row = this.root.createElement("div");
         row.className = "rosetta-now-playing-line";
@@ -421,7 +448,7 @@ export class NowPlayingPanelRenderer {
           row.setAttribute("role", "button");
           row.setAttribute(
             "aria-label",
-            `跳到歌词：${line.original || textOfLine(line)}`,
+            `跳到歌词：${line.original || distinctTranslationText(line)}`,
           );
           row.addEventListener("click", () => seekTo(line.startMs));
           row.addEventListener("keydown", (event) => {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  determineFidelity,
+  hasExistingTranslation,
   inferLyricsLanguage,
   normalizeIsrc,
   normalizeLyricText,
@@ -73,6 +75,27 @@ describe("text normalization", () => {
         { startMs: 2, original: "b", translation: "" },
       ]),
     ).toBe(0.5);
+  });
+
+  it("does not accept duplicate original text as a translation", () => {
+    const duplicateLines = [
+      {
+        startMs: 1,
+        original: "無敵の笑顔で荒らすメディア",
+        translation: "無敵の笑顔で荒らすメディア",
+      },
+    ];
+    expect(translationCoverage(duplicateLines)).toBe(0);
+    expect(determineFidelity(duplicateLines)).toBe("original-only");
+    expect(
+      hasExistingTranslation(
+        result("lyricstranslate", {
+          fidelity: "line",
+          translationCoverage: 1,
+          lines: duplicateLines,
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("infers the source language from native lyric scripts", () => {

@@ -12,7 +12,7 @@ function record(trackId: string, lastAccess: number): CachedTrackRecord {
   return {
     trackId,
     candidates: [],
-    schemaVersion: 6,
+    schemaVersion: 7,
     updatedAt: lastAccess,
     lastAccess,
   };

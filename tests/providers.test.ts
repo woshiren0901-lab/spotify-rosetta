@@ -1,3 +1,4 @@
+import { requestHtml, requestJson } from "../src/core/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   attachTranslations,
@@ -166,3 +167,18 @@ describe("NetEase source fallback", () => {
   });
 });
 
+
+it("does not start requests when their signal was already cancelled", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const options = { signal: controller.signal };
+    await expect(requestJson("https://example.invalid", options)).rejects.toThrow();
+    await expect(requestHtml("https://example.invalid", options)).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

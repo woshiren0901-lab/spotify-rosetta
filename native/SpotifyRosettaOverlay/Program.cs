@@ -56,24 +56,43 @@ namespace SpotifyRosettaOverlay
 
     internal sealed class OverlayWindow : Window
     {
+        private const double BaseWidth = 920;
+        private const double BaseHeight = 300;
+        private const double MinScale = 0.6;
+        private const double MaxScale = 1.8;
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_NOACTIVATE = 0x08000000;
-        private const int WS_EX_TRANSPARENT = 0x00000020;
 
         private readonly List<LyricRowView> _rows = new List<LyricRowView>();
         private readonly Border _dragHandle;
-        private readonly MenuItem _lockMenuItem;
+        private readonly MenuItem _lockItem;
+        private readonly MenuItem _zoomItem;
+        private readonly string _layoutPath;
+        private double _scale = 1.0;
         private bool _locked;
+        private bool _dragging;
+        private Point _dragStartScreen;
+        private double _dragStartLeft;
+        private double _dragStartTop;
         private bool _overlayVisible;
+        private string _trackId;
         private int _visibleRowCount;
         private int _seekableRowCount;
         private string _activeLineText = String.Empty;
 
         public OverlayWindow(bool debugWindow = false)
         {
+            _layoutPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SpotifyRosetta",
+                "layout.json");
+            var savedLayout = ReadLayout();
+            _scale = ClampScale(savedLayout != null ? savedLayout.scale : 1.0);
+            _locked = savedLayout != null && savedLayout.locked;
+
             Title = "Spotify Rosetta 桌面歌词";
-            Width = 920;
-            Height = 300;
+            Width = BaseWidth * _scale;
+            Height = BaseHeight * _scale;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             AllowsTransparency = true;
@@ -82,23 +101,45 @@ namespace SpotifyRosettaOverlay
             ShowActivated = false;
             Topmost = true;
             WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = SystemParameters.WorkArea.Left +
-                (SystemParameters.WorkArea.Width - Width) / 2;
-            Top = SystemParameters.WorkArea.Bottom - Height - 96;
+            Left = savedLayout != null && IsFiniteNumber(savedLayout.left)
+                ? savedLayout.left
+                : SystemParameters.WorkArea.Left +
+                    (SystemParameters.WorkArea.Width - Width) / 2;
+            Top = savedLayout != null && IsFiniteNumber(savedLayout.top)
+                ? savedLayout.top
+                : SystemParameters.WorkArea.Bottom - Height - 96;
+            EnsureOnScreen();
 
             var root = new Grid();
-            root.Background = null;
+            root.Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+            root.ToolTip = "Alt + 拖动移动；Ctrl + 滚轮等比例缩放；右键更多布局选项";
             Content = root;
+
+            var designSurface = new Grid
+            {
+                Width = BaseWidth,
+                Height = BaseHeight,
+                Background = Brushes.Transparent
+            };
+            var viewbox = new Viewbox
+            {
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Child = designSurface
+            };
+            root.Children.Add(viewbox);
 
             _dragHandle = new Border
             {
-                Height = 18,
+                Height = 30,
                 VerticalAlignment = VerticalAlignment.Top,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)),
-                Cursor = Cursors.SizeAll
+                Cursor = _locked ? Cursors.Arrow : Cursors.SizeAll
             };
-            _dragHandle.MouseLeftButtonDown += delegate { DragMove(); };
-            root.Children.Add(_dragHandle);
+            _dragHandle.MouseLeftButtonDown += StartManualDrag;
+            designSurface.Children.Add(_dragHandle);
 
             var stack = new StackPanel
             {
@@ -106,9 +147,9 @@ namespace SpotifyRosettaOverlay
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Margin = new Thickness(28, 15, 28, 15)
             };
-            root.Children.Add(stack);
+            designSurface.Children.Add(stack);
 
-            for (var index = 0; index < 4; index++)
+            for (var index = 0; index < 3; index++)
             {
                 var row = new LyricRowView(this);
                 _rows.Add(row);
@@ -116,8 +157,18 @@ namespace SpotifyRosettaOverlay
             }
 
             ContextMenu = BuildContextMenu();
-            _lockMenuItem = (MenuItem)ContextMenu.Items[0];
-            MouseRightButtonUp += delegate { OpenContextMenu(); };
+            _zoomItem = (MenuItem)ContextMenu.Items[2];
+            _lockItem = (MenuItem)ContextMenu.Items[6];
+            UpdateLayoutMenu();
+            ApplyLockState();
+            PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDown;
+            PreviewMouseMove += OnPreviewMouseMove;
+            PreviewMouseLeftButtonUp += OnPreviewMouseLeftButtonUp;
+            PreviewMouseWheel += OnPreviewMouseWheel;
+            PreviewMouseRightButtonUp += delegate
+            {
+                OpenContextMenu();
+            };
 
             SourceInitialized += delegate
             {
@@ -150,6 +201,7 @@ namespace SpotifyRosettaOverlay
                     }
                 }
                 _overlayVisible = visible;
+                _trackId = visible ? message.trackId : null;
                 _visibleRowCount = rows.Count;
                 _seekableRowCount = seekableCount;
                 _activeLineText = activeText;
@@ -176,14 +228,15 @@ namespace SpotifyRosettaOverlay
 
         public void HideOverlay()
         {
-            _overlayVisible = false;
-            _visibleRowCount = 0;
-            _seekableRowCount = 0;
-            _activeLineText = String.Empty;
             Dispatcher.BeginInvoke(new Action(delegate
             {
+                _overlayVisible = false;
+                _visibleRowCount = 0;
+                _seekableRowCount = 0;
+                _activeLineText = String.Empty;
+                _trackId = null;
                 Hide();
-            }), DispatcherPriority.Background);
+            }), DispatcherPriority.Render);
         }
 
         public void CloseForShutdown()
@@ -211,26 +264,71 @@ namespace SpotifyRosettaOverlay
             get { return _activeLineText; }
         }
 
+        public double DisplayScale
+        {
+            get { return _scale; }
+        }
+
+        public double LayoutLeft
+        {
+            get { return Left; }
+        }
+
+        public double LayoutTop
+        {
+            get { return Top; }
+        }
+
+        public double LayoutWidth
+        {
+            get { return Width; }
+        }
+
+        public double LayoutHeight
+        {
+            get { return Height; }
+        }
+
         private ContextMenu BuildContextMenu()
         {
             var menu = new ContextMenu();
-            var lockItem = new MenuItem { Header = "锁定位置" };
+            menu.Items.Add(new MenuItem
+            {
+                Header = "Alt + 拖动移动；Ctrl + 滚轮缩放",
+                IsEnabled = false
+            });
+            menu.Items.Add(new Separator());
+            menu.Items.Add(new MenuItem
+            {
+                Header = "显示比例：100%",
+                IsEnabled = false
+            });
+            var zoomIn = new MenuItem { Header = "放大 10%" };
+            zoomIn.Click += delegate { ApplyScale(_scale * 1.1); };
+            menu.Items.Add(zoomIn);
+            var zoomOut = new MenuItem { Header = "缩小 10%" };
+            zoomOut.Click += delegate { ApplyScale(_scale / 1.1); };
+            menu.Items.Add(zoomOut);
+            var resetScale = new MenuItem { Header = "恢复 100% 大小" };
+            resetScale.Click += delegate { ApplyScale(1.0); };
+            menu.Items.Add(resetScale);
+            var lockItem = new MenuItem { Header = "锁定位置和大小" };
             lockItem.Click += delegate
             {
                 _locked = !_locked;
-                lockItem.Header = _locked ? "解锁位置" : "锁定位置";
                 ApplyLockState();
+                SaveLayout();
             };
+            menu.Items.Add(lockItem);
             var recenter = new MenuItem { Header = "重新居中" };
             recenter.Click += delegate { Recenter(); };
-            var hide = new MenuItem { Header = "隐藏歌词" };
-            hide.Click += delegate { Hide(); };
-            var exit = new MenuItem { Header = "退出悬浮歌词" };
-            exit.Click += delegate { Application.Current.Shutdown(); };
-            menu.Items.Add(lockItem);
             menu.Items.Add(recenter);
             menu.Items.Add(new Separator());
+            var hide = new MenuItem { Header = "隐藏歌词" };
+            hide.Click += delegate { Hide(); };
             menu.Items.Add(hide);
+            var exit = new MenuItem { Header = "退出悬浮歌词" };
+            exit.Click += delegate { Application.Current.Shutdown(); };
             menu.Items.Add(exit);
             return menu;
         }
@@ -239,13 +337,43 @@ namespace SpotifyRosettaOverlay
         {
             _dragHandle.IsEnabled = !_locked;
             _dragHandle.Cursor = _locked ? Cursors.Arrow : Cursors.SizeAll;
+            _lockItem.Header = _locked ? "解锁位置和大小" : "锁定位置和大小";
         }
 
         private void Recenter()
         {
+            if (_locked) return;
             Left = SystemParameters.WorkArea.Left +
                 (SystemParameters.WorkArea.Width - Width) / 2;
             Top = SystemParameters.WorkArea.Bottom - Height - 96;
+            SaveLayout();
+        }
+
+        private void ApplyScale(double scale)
+        {
+            if (_locked) return;
+            var nextScale = ClampScale(scale);
+            if (Math.Abs(nextScale - _scale) < 0.001) return;
+            var centerX = Left + Width / 2.0;
+            var centerY = Top + Height / 2.0;
+            _scale = nextScale;
+            Width = BaseWidth * _scale;
+            Height = BaseHeight * _scale;
+            Left = centerX - Width / 2.0;
+            Top = centerY - Height / 2.0;
+            EnsureOnScreen();
+            UpdateLayoutMenu();
+            SaveLayout();
+        }
+
+        private void UpdateLayoutMenu()
+        {
+            if (_zoomItem != null)
+            {
+                _zoomItem.Header = "显示比例：" +
+                    Math.Round(_scale * 100).ToString(
+                        CultureInfo.InvariantCulture) + "%";
+            }
         }
 
         private void OpenContextMenu()
@@ -254,16 +382,171 @@ namespace SpotifyRosettaOverlay
             ContextMenu.IsOpen = true;
         }
 
+        private void OnPreviewMouseLeftButtonDown(
+            object sender,
+            MouseButtonEventArgs e)
+        {
+            if (
+                !_locked &&
+                (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt
+            )
+            {
+                BeginManualDrag(e);
+                e.Handled = true;
+            }
+        }
+
+        private void StartManualDrag(
+            object sender,
+            MouseButtonEventArgs e)
+        {
+            if (_locked) return;
+            BeginManualDrag(e);
+            e.Handled = true;
+        }
+
+        private void BeginManualDrag(MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Left || _dragging) return;
+            _dragging = true;
+            _dragStartScreen = PointToScreen(e.GetPosition(this));
+            _dragStartLeft = Left;
+            _dragStartTop = Top;
+            CaptureMouse();
+        }
+
+        private void OnPreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_dragging) return;
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                EndManualDrag();
+                return;
+            }
+            var current = PointToScreen(e.GetPosition(this));
+            Left = _dragStartLeft + current.X - _dragStartScreen.X;
+            Top = _dragStartTop + current.Y - _dragStartScreen.Y;
+            e.Handled = true;
+        }
+
+        private void OnPreviewMouseLeftButtonUp(
+            object sender,
+            MouseButtonEventArgs e)
+        {
+            if (!_dragging) return;
+            EndManualDrag();
+            e.Handled = true;
+        }
+
+        private void EndManualDrag()
+        {
+            _dragging = false;
+            ReleaseMouseCapture();
+            EnsureOnScreen();
+            SaveLayout();
+        }
+
+        private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (
+                _locked ||
+                (Keyboard.Modifiers & ModifierKeys.Control) != ModifierKeys.Control
+            )
+            {
+                return;
+            }
+            ApplyScale(_scale * (e.Delta > 0 ? 1.08 : 1.0 / 1.08));
+            e.Handled = true;
+        }
+
+        private void EnsureOnScreen()
+        {
+            var minimumLeft =
+                SystemParameters.VirtualScreenLeft - Width + 80;
+            var maximumLeft =
+                SystemParameters.VirtualScreenLeft +
+                SystemParameters.VirtualScreenWidth - 80;
+            var minimumTop =
+                SystemParameters.VirtualScreenTop;
+            var maximumTop =
+                SystemParameters.VirtualScreenTop +
+                SystemParameters.VirtualScreenHeight - 60;
+            Left = Math.Max(minimumLeft, Math.Min(maximumLeft, Left));
+            Top = Math.Max(minimumTop, Math.Min(maximumTop, Top));
+        }
+
+        private static double ClampScale(double scale)
+        {
+            if (Double.IsNaN(scale) || Double.IsInfinity(scale))
+            {
+                return 1.0;
+            }
+            return Math.Max(MinScale, Math.Min(MaxScale, scale));
+        }
+
+        private static bool IsFiniteNumber(double value)
+        {
+            return !Double.IsNaN(value) && !Double.IsInfinity(value);
+        }
+
+        private OverlayLayout ReadLayout()
+        {
+            try
+            {
+                if (!File.Exists(_layoutPath)) return null;
+                var serializer = new JavaScriptSerializer();
+                var layout = serializer.Deserialize<OverlayLayout>(
+                    File.ReadAllText(_layoutPath));
+                if (layout == null) return null;
+                layout.scale = ClampScale(layout.scale);
+                if (Double.IsNaN(layout.left) || Double.IsInfinity(layout.left))
+                {
+                    layout.left = SystemParameters.WorkArea.Left;
+                }
+                if (Double.IsNaN(layout.top) || Double.IsInfinity(layout.top))
+                {
+                    layout.top = SystemParameters.WorkArea.Top;
+                }
+                return layout;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private void SaveLayout()
+        {
+            try
+            {
+                var directory = Path.GetDirectoryName(_layoutPath);
+                if (!Directory.Exists(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+                var serializer = new JavaScriptSerializer();
+                File.WriteAllText(
+                    _layoutPath,
+                    serializer.Serialize(new OverlayLayout
+                    {
+                        left = Left,
+                        top = Top,
+                        scale = _scale,
+                        locked = _locked
+                    }));
+            }
+            catch
+            {
+            }
+        }
+
         public void QueueSeek(long startMs)
         {
-            Dispatcher.BeginInvoke(new Action(delegate
+            var server = OverlayServer.Current;
+            if (server != null && IsVisible && !String.IsNullOrEmpty(_trackId))
             {
-                var server = OverlayServer.Current;
-                if (server != null)
-                {
-                    server.QueueSeek(startMs);
-                }
-            }), DispatcherPriority.Background);
+                server.QueueSeek(_trackId, startMs);
+            }
         }
 
         private sealed class LyricRowView
@@ -366,7 +649,7 @@ namespace SpotifyRosettaOverlay
         private const string AllowedOrigin = "https://xpui.app.spotify.com";
         private readonly OverlayWindow _window;
         private readonly TcpListener _listener;
-        private readonly Queue<long> _seekEvents = new Queue<long>();
+        private readonly Queue<string> _seekEvents = new Queue<string>();
         private readonly object _eventLock = new object();
         private readonly string _token;
         private volatile bool _stopping;
@@ -403,12 +686,13 @@ namespace SpotifyRosettaOverlay
             Current = null;
         }
 
-        public void QueueSeek(long startMs)
+        public void QueueSeek(string trackId, long startMs)
         {
             lock (_eventLock)
             {
                 _lastSeekStartMs = startMs;
-                _seekEvents.Enqueue(startMs);
+                _seekEvents.Enqueue(new JavaScriptSerializer().Serialize(
+                    new { type = "seek", trackId = trackId, startMs = startMs }));
             }
         }
 
@@ -521,9 +805,7 @@ namespace SpotifyRosettaOverlay
                 {
                     if (_seekEvents.Count > 0)
                     {
-                        body = "{\"type\":\"seek\",\"startMs\":" +
-                            _seekEvents.Dequeue().ToString(CultureInfo.InvariantCulture) +
-                            "}";
+                        body = _seekEvents.Dequeue();
                     }
                 }
                 WriteResponse(stream, 200, "OK", "application/json", body, origin);
@@ -533,14 +815,23 @@ namespace SpotifyRosettaOverlay
             if (String.Equals(request.Path, "/status", StringComparison.Ordinal) &&
                 String.Equals(request.Method, "GET", StringComparison.Ordinal))
             {
-                var status = new Dictionary<string, object>
-                {
-                    { "visible", _window.OverlayVisible },
-                    { "rows", _window.VisibleRowCount },
-                    { "seekable", _window.SeekableRowCount },
-                    { "active", _window.ActiveLineText },
-                    { "lastSeekStartMs", _lastSeekStartMs }
-                };
+                var status = (Dictionary<string, object>)_window.Dispatcher.Invoke(
+                    new Func<Dictionary<string, object>>(delegate
+                    {
+                        return new Dictionary<string, object>
+                        {
+                            { "visible", _window.OverlayVisible },
+                            { "rows", _window.VisibleRowCount },
+                            { "seekable", _window.SeekableRowCount },
+                            { "active", _window.ActiveLineText },
+                            { "lastSeekStartMs", _lastSeekStartMs },
+                            { "scale", _window.DisplayScale },
+                            { "left", _window.LayoutLeft },
+                            { "top", _window.LayoutTop },
+                            { "width", _window.LayoutWidth },
+                            { "height", _window.LayoutHeight }
+                        };
+                    }));
                 var body = new JavaScriptSerializer().Serialize(status);
                 WriteResponse(stream, 200, "OK", "application/json", body, origin);
                 return;
@@ -729,7 +1020,16 @@ namespace SpotifyRosettaOverlay
     {
         public string type { get; set; }
         public bool visible { get; set; }
+        public string trackId { get; set; }
         public List<OverlayLine> rows { get; set; }
+    }
+
+    internal sealed class OverlayLayout
+    {
+        public double left { get; set; }
+        public double top { get; set; }
+        public double scale { get; set; }
+        public bool locked { get; set; }
     }
 
     internal sealed class OverlayLine

@@ -88,20 +88,19 @@ afterEach(() => {
 });
 
 describe("native desktop lyrics", () => {
-  it("selects the previous, current and next two lines", () => {
+  it("selects the previous, current and next line", () => {
     const rows = buildDesktopLyricsRows(lines, 2);
-    expect(rows.map((row) => row.index)).toEqual([1, 2, 3, 4]);
-    expect(rows.map((row) => row.active)).toEqual([false, true, false, false]);
+    expect(rows.map((row) => row.index)).toEqual([1, 2, 3]);
+    expect(rows.map((row) => row.active)).toEqual([false, true, false]);
   });
 
-  it("builds four native rows with seekable timestamps", () => {
+  it("builds three native rows with seekable timestamps", () => {
     const frame = buildNativeDesktopLyricsFrame(nativeState(), 20_000);
     expect(frame.visible).toBe(true);
     expect(frame.rows.map((row) => row.original)).toEqual([
       "Line two",
       "Line three",
       "Line four",
-      "Line five",
     ]);
     expect(frame.rows[1]).toMatchObject({
       active: true,
@@ -157,13 +156,13 @@ describe("native desktop lyrics", () => {
   it("posts the native frame and forwards helper seek events", async () => {
     vi.useFakeTimers();
     const seek = vi.fn();
-    window.Spicetify = { Player: { seek } } as never;
+    window.Spicetify = { Player: { seek, data: { item: { uri: track.uri } } } } as never;
     const fetchMock = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
         if (url.endsWith("/events")) {
           return new Response(
-            JSON.stringify({ type: "seek", startMs: 17_200 }),
+            JSON.stringify({ type: "seek", trackId: track.id, startMs: 17_200 }),
             {
               status: 200,
               headers: { "Content-Type": "application/json" },
@@ -192,10 +191,33 @@ describe("native desktop lyrics", () => {
       );
     expect(
       stateBodies.some(
-        (body) => body.visible && body.rows.length === 4,
+        (body) => body.visible && body.rows.length === 3,
       ),
     ).toBe(true);
     expect(seek).toHaveBeenCalledWith(17_200);
+    renderer.dispose();
+  });
+
+  it("ignores a seek response that arrives after desktop lyrics are disabled", async () => {
+    vi.useFakeTimers();
+    const seek = vi.fn();
+    window.Spicetify = { Player: { seek, data: { item: { uri: track.uri } } } } as never;
+    let finishPoll!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/events")) {
+        return new Promise<Response>((resolve) => { finishPoll = resolve; });
+      }
+      return helperResponse(url);
+    }));
+    const renderer = new DesktopLyricsRenderer();
+    renderer.setState(nativeState());
+    await vi.advanceTimersByTimeAsync(200);
+    renderer.setState({ ...nativeState(), settings: DEFAULT_SETTINGS });
+    finishPoll(new Response(JSON.stringify({
+      type: "seek", trackId: track.id, startMs: 17_200,
+    })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seek).not.toHaveBeenCalled();
     renderer.dispose();
   });
 

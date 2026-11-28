@@ -10,6 +10,8 @@ import {
   hasReliableLyricsTimeline,
 } from "../core/lyricsTimeline";
 
+import { distinctTranslationText } from "../core/normalize";
+
 const HELPER_ORIGIN = "http://127.0.0.1:18573";
 const OFFSET_STORAGE_KEY = "spotify-rosetta:desktop-offsets:v1";
 
@@ -23,7 +25,7 @@ export interface DesktopLyricsRendererState {
 }
 
 export interface DesktopLyricsRow {
-  offset: -1 | 0 | 1 | 2;
+  offset: -1 | 0 | 1;
   index?: number;
   line?: LyricsLine;
   active: boolean;
@@ -39,6 +41,7 @@ export interface NativeDesktopLyricsRow {
 
 export interface NativeDesktopLyricsFrame {
   type: "state";
+  trackId?: string;
   visible: boolean;
   rows: NativeDesktopLyricsRow[];
 }
@@ -50,6 +53,7 @@ interface HelperHealth {
 
 interface HelperEvent {
   type?: string;
+  trackId?: string;
   startMs?: number;
 }
 
@@ -95,7 +99,7 @@ export function buildDesktopLyricsRows(
   lines: LyricsLine[],
   activeIndex: number,
 ): DesktopLyricsRow[] {
-  const offsets: DesktopLyricsRow["offset"][] = [-1, 0, 1, 2];
+  const offsets: DesktopLyricsRow["offset"][] = [-1, 0, 1];
   return offsets.map((offset) => {
     const index = activeIndex + offset;
     const line = index >= 0 && index < lines.length ? lines[index] : undefined;
@@ -106,14 +110,6 @@ export function buildDesktopLyricsRows(
       active: offset === 0 && Boolean(line),
     };
   });
-}
-
-function lineText(line: LyricsLine): string {
-  return (
-    line.translation?.trim() ||
-    line.translationSegments?.map((segment) => segment.text).join("") ||
-    ""
-  );
 }
 
 export function buildNativeDesktopLyricsFrame(
@@ -137,7 +133,7 @@ export function buildNativeDesktopLyricsFrame(
     )
     .map((entry) => ({
       original: entry.line.original.trim(),
-      translation: lineText(entry.line),
+      translation: distinctTranslationText(entry.line),
       active: entry.active,
       seekable: canSeekLyricLine(result, entry.line),
       startMs: entry.line.startMs,
@@ -145,6 +141,7 @@ export function buildNativeDesktopLyricsFrame(
 
   return {
     type: "state",
+    trackId: state.track?.id,
     visible:
       state.enabled &&
       state.settings.desktopLyricsEnabled &&
@@ -188,6 +185,7 @@ export class DesktopLyricsRenderer {
   private lastPayload = "";
   private failureNotified = false;
   private disposed = false;
+  private eventGeneration = 0;
 
   setState(state: DesktopLyricsRendererState): void {
     const trackChanged = state.track?.id !== this.state.track?.id;
@@ -195,6 +193,7 @@ export class DesktopLyricsRenderer {
       state.result?.fetchedAt !== this.state.result?.fetchedAt;
     this.state = state;
     if (trackChanged) {
+      this.eventGeneration += 1;
       this.progressMs = 0;
       this.activeLine = -1;
       this.lineOffset = this.readLineOffset(state.track?.id);
@@ -280,6 +279,7 @@ export class DesktopLyricsRenderer {
   }
 
   private stopEventPolling(): void {
+    this.eventGeneration += 1;
     if (!this.eventTimer) return;
     window.clearInterval(this.eventTimer);
     this.eventTimer = undefined;
@@ -294,6 +294,7 @@ export class DesktopLyricsRenderer {
     ) {
       return;
     }
+    const generation = this.eventGeneration;
     this.pollInFlight = true;
     try {
       const hadToken = Boolean(this.token);
@@ -312,8 +313,14 @@ export class DesktopLyricsRenderer {
       }
       if (!response.ok) return;
       const event = (await response.json()) as HelperEvent;
+      const playerItem = window.Spicetify?.Player?.data?.item;
+      const playerUri = playerItem?.uri ?? playerItem?.metadata?.uri;
       if (
+        generation === this.eventGeneration &&
         event.type === "seek" &&
+        event.trackId !== undefined &&
+        event.trackId === this.state.track?.id &&
+        playerUri === this.state.track?.uri &&
         typeof event.startMs === "number" &&
         Number.isFinite(event.startMs)
       ) {
@@ -351,6 +358,11 @@ export class DesktopLyricsRenderer {
     try {
       const token = await this.ensureToken();
       if (!token) return;
+      if (
+        this.disposed ||
+        !this.state.enabled ||
+        !this.state.settings.desktopLyricsEnabled
+      ) return;
       const response = await fetch(`${HELPER_ORIGIN}/state`, {
         method: "POST",
         cache: "no-store",
@@ -372,7 +384,10 @@ export class DesktopLyricsRenderer {
       this.ensureHelper();
     } finally {
       this.pushInFlight = false;
-      if (this.pushQueued) {
+      if (this.disposed || !this.state.enabled || !this.state.settings.desktopLyricsEnabled) {
+        this.pushQueued = false;
+        await this.hide();
+      } else if (this.pushQueued) {
         this.pushQueued = false;
         void this.pushState();
       }
